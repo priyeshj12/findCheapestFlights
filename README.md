@@ -43,11 +43,11 @@ Price history   usually €640 to €890, falling 14% in 30 days, now lower than
 
 ## How it works
 
-Google Flights has a price calendar behind its date picker. One request to it returns up to 200
-combinations of departure and return date, so a six-week window with trips of one to seven nights
-takes four requests. Only trips that are cheap enough and new get a closer look: pick the best
-outbound flight, then the best return, then ask what sellers really charge. That last step matters,
-because one business class ticket listed at €2,894 turned out to cost €3,543.
+Google Flights has a price calendar behind its date picker. One request to it returns two months of
+departure days for one trip length, mostly within half a second, so six weeks of trips in three
+classes takes 24 requests, four at a time. Only trips that are cheap enough and new get a closer
+look: pick the best outbound flight, then the best return, then ask what sellers really charge. That
+last step matters, because one business class ticket listed at €2,894 turned out to cost €3,543.
 
 Every price goes into SQLite, so it knows what it already told me and what is normal for a route.
 What Google does not say is shown as unknown instead of guessed.

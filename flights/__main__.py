@@ -16,6 +16,7 @@ from .config import Config, ConfigError, check_webhook, load_config
 from .evaluate import Deal
 from .google import GoogleFlights
 from .http import RequestFailed, Throttled
+from .proxies import load_proxies
 from .render import details, title, verdict
 from .scan import Notify, Scanner
 from .store import Stats, Store
@@ -36,14 +37,17 @@ def main() -> int:
     try:
         config = load_config(args.config)
         webhook = None if args.dry_run else check_webhook(os.environ.get("DISCORD_WEBHOOK_URL"))
+        proxies = load_proxies(args.config.with_name("proxies.txt"))
     except ConfigError as error:
         log.error("%s", error)
         return 2
+    if proxies:
+        log.info("Taking turns through %d proxies for Google", len(proxies))
 
     people = config.travellers
     scope = f"{people.currency}, {people.adults} adults, {people.children} children"
     store = Store(None if args.dry_run else args.config.with_name("prices.db"), scope)
-    scanner = Scanner(config, GoogleFlights(config), store, _notifier(config, webhook))
+    scanner = Scanner(config, GoogleFlights(config, proxies), store, _notifier(config, webhook))
     once = args.once or args.dry_run
     while date.today() <= config.last_departure:
         failed = False

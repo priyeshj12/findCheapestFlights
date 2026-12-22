@@ -4,6 +4,10 @@
 # 4. python -m flights --dry-run     scans once and prints, without Discord
 #    python -m flights               keeps watching; --once scans once, for cron
 #
+# Optional: if Google refuses you a lot, put your own proxies in proxies.txt next to config.toml,
+# one per line. They take turns, and one that stops working sits out for ten minutes.
+#    host:port    or    host:port:user:password    or    http://user:password@host:port
+#
 # Only [trip] and the prices under [alerts] are needed. Everything else has the default shown here.
 
 [trip]

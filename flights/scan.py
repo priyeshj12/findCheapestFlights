@@ -6,11 +6,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date
 from heapq import nsmallest
+from typing import NamedTuple
 
-from .config import Alerts, Config
-from .evaluate import Deal, Trend, evaluate, nearby_saving, other_classes, rank, trend
-from .http import RequestFailed, Throttled
-from .models import CABINS, Leg, Offer, Provider, Trip
+from .config import Alerts, Config, MultiCity
+from .evaluate import Deal, evaluate, nearby_saving, other_classes, rank, trend
+from .http import RequestFailed, Throttled, in_parallel
+from .models import CABINS, Leg, Offer, PriceRange, Provider, Trip
 from .render import money
 from .store import Key, Stats, Store
 
@@ -19,6 +20,21 @@ log = logging.getLogger(__name__)
 ATTEMPTS = 2  # How many different outbound flights to try before giving up on a trip.
 
 Notify = Callable[[Deal, Stats | None], None]
+
+
+class Background(NamedTuple):
+    """What our own history says about a route."""
+
+    usual: PriceRange | None
+    daily: list[tuple[date, int]]
+
+
+class Finding(NamedTuple):
+    trip: Trip
+    deal: Deal | None  # None when no flights fit the filters and the budget.
+    worth_it: bool
+
+
 SameDates = dict[tuple[str, date, date], list[Trip]]
 
 
@@ -28,6 +44,7 @@ class Scanner:
         self.provider = provider
         self.store = store
         self.notify = notify
+        self.stopped: Throttled | None = None
         self.limits = {
             Trip(multi.route, multi.cabin, multi.legs, 0).key: multi.below
             for multi in config.multi_city
@@ -43,22 +60,30 @@ class Scanner:
             same_dates[trip.route, trip.depart, trip.back].append(trip)
         last_seen = self.store.last_seen()
 
+        # Workers only talk to the provider. The database belongs to this thread.
+        news = self._news(trips, same_dates)
+        known = {(trip.route, trip.cabin): self._background(trip) for trip in news}
+        self.stopped = None
+        findings = in_parallel(
+            lambda trip: self._investigate(trip, known[trip.route, trip.cabin]), news
+        )
         deals = []
-        stopped: Throttled | None = None
-        for trip in self._news(trips, same_dates):
-            try:
-                deal = self._investigate(trip, last_seen.get(trip.key))
-            except Throttled as error:
-                stopped = error  # Still send what was found before Google had enough.
-                break
-            if deal:
-                deals.append(
-                    replace(
-                        deal,
-                        others=other_classes(trip, same_dates[trip.route, trip.depart, trip.back]),
-                        nearby=nearby_saving(trip, trips, self.config.alerts.min_drop),
-                    )
+        for finding in findings:
+            if finding is None:
+                continue  # No answer. It is still news in the next scan.
+            trip, deal, worth_it = finding
+            if deal is None or not worth_it:
+                self.store.save_handled(trip, deal)
+                continue
+            previous = last_seen.get(trip.key)
+            deals.append(
+                replace(
+                    deal,
+                    previous=previous if previous != trip.price else None,
+                    others=other_classes(trip, same_dates[trip.route, trip.depart, trip.back]),
+                    nearby=nearby_saving(trip, trips, self.config.alerts.min_drop),
                 )
+            )
         try:
             # A trip counts as handled only once its message is out. Whatever stops this loop,
             # the rest comes back in the next scan.
@@ -68,27 +93,26 @@ class Scanner:
         finally:
             self.store.save_prices(trips, last_seen)
         self.store.forget(trip for trip in trips if self._too_expensive(trip, same_dates))
-        if stopped:
-            raise stopped
+        if self.stopped:
+            raise self.stopped
 
     def _multi_city(self, today: date) -> list[Trip]:
-        found = []
-        for multi in self.config.multi_city:
-            if multi.legs[0].day < today:
-                continue
+        def ask(multi: MultiCity) -> Trip | None:
             trip = Trip(multi.route, multi.cabin, multi.legs, 0)
             try:
                 price = self.provider.lowest(trip)
             except RequestFailed as error:
                 log.warning("No price for %s: %s", multi.route, error)
-                continue
+                return None
             if price is None:
                 log.info("No flights for %s within your filters", multi.route)
-            else:
-                currency = self.config.travellers.currency
-                log.info("%s: %s, from %s", multi.route, multi.cabin, money(price, currency))
-                found.append(replace(trip, price=price))
-        return found
+                return None
+            currency = self.config.travellers.currency
+            log.info("%s: %s, from %s", multi.route, multi.cabin, money(price, currency))
+            return replace(trip, price=price)
+
+        ahead = [multi for multi in self.config.multi_city if multi.legs[0].day >= today]
+        return [trip for trip in in_parallel(ask, ahead) if trip]
 
     def _news(self, trips: Sequence[Trip], same_dates: SameDates) -> list[Trip]:
         """The cheapest trips per class, minus those already handled at about this price.
@@ -108,11 +132,14 @@ class Scanner:
             shortlist += [trip for trip in wanted if trip.key in self.limits]
         return [trip for trip in shortlist if _is_news(trip, handled, alerts)]
 
-    def _investigate(self, trip: Trip, previous: int | None) -> Deal | None:
-        """Find the best flights for a trip and decide if they deserve a message."""
+    def _background(self, trip: Trip) -> Background:
+        store = self.store
+        return Background(store.usual(trip.route, trip.cabin), store.daily(trip.route, trip.cabin))
+
+    def _investigate(self, trip: Trip, known: Background) -> Finding | None:
+        """Find the best flights for a trip and judge them. None when there was no answer."""
         name = f"{trip.route} {trip.cabin} {trip.depart} to {trip.back}"
         limit = max(self._limit(trip) - trip.ground_cost, trip.price)
-        fallback = self.store.usual(trip.route, trip.cabin)
         currency = self.config.travellers.currency
         shortest = self.config.filters.min_layover_minutes
         too_dear: set[Leg] = set()
@@ -120,7 +147,7 @@ class Scanner:
         def choose(offers: list[Offer]) -> Offer | None:
             """Best by the chosen ranking, among flights within budget and with sane transfers."""
             candidates = [
-                evaluate(trip, replace(offer, usual=offer.usual or fallback), self.config)
+                evaluate(trip, replace(offer, usual=offer.usual or known.usual), self.config)
                 for offer in offers
                 if offer.price <= limit
                 and offer.legs[0] not in too_dear
@@ -138,6 +165,9 @@ class Scanner:
             except RequestFailed as error:
                 log.warning("No details for %s, trying again next time: %s", name, error)
                 return None
+            except Throttled as error:
+                self.stopped = error  # What the other workers found still gets sent.
+                return None
             if offer is None or offer.price <= limit:
                 break
             # Lists run behind on what sellers really charge. See if other flights hold up.
@@ -147,28 +177,22 @@ class Scanner:
             offer = None
         if offer is None:
             log.info("%s: nothing left within your filters and budget", name)
-            self.store.save_handled(trip, None)
-            return None
+            return Finding(trip, None, False)
 
-        offer = replace(offer, usual=offer.usual or fallback)
+        offer = replace(offer, usual=offer.usual or known.usual)
         deal = replace(
             evaluate(trip, offer, self.config),
-            trend=self._trend(trip, offer),
-            previous=previous if previous != trip.price else None,
+            # Google's daily prices for this exact trip, or else our own for the route.
+            trend=trend(offer.history, offer.lowest or offer.price, offer.usual)
+            if offer.history
+            else trend(known.daily, trip.price, None),
             link=self.provider.link(trip),
         )
-        if deal.score.total >= self.config.alerts.min_score:
-            return deal
-        price = money(offer.price, currency)
-        log.info("%s: %s but only %d/100", name, price, deal.score.total)
-        self.store.save_handled(trip, deal)
-        return None
-
-    def _trend(self, trip: Trip, offer: Offer) -> Trend | None:
-        """Google's daily prices for this exact trip, or else our own for the route."""
-        if offer.history:
-            return trend(offer.history, offer.lowest or offer.price, offer.usual)
-        return trend(self.store.daily(trip.route, trip.cabin), trip.price, None)
+        worth_it = deal.score.total >= self.config.alerts.min_score
+        if not worth_it:
+            price = money(offer.price, currency)
+            log.info("%s: %s but only %d/100", name, price, deal.score.total)
+        return Finding(trip, deal, worth_it)
 
     def _limit(self, trip: Trip) -> int:
         return self.limits.get(trip.key) or self.config.alerts.below.get(trip.cabin, 0)

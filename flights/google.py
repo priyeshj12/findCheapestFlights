@@ -14,17 +14,19 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from itertools import product
+from itertools import chain, product
 from math import isqrt
-from typing import Any
+from threading import Event, Lock
+from typing import Any, NamedTuple
 from urllib.parse import urlencode
 
 import requests
 
 from .config import Airport, Config, Window
 from .headers import HEADERS
-from .http import RequestFailed, Throttled, Transient, post
+from .http import WORKERS, RequestFailed, Throttled, Transient, in_parallel, post
 from .models import CABINS, Bags, Flight, Leg, Offer, PriceRange, Stretch, Trip
+from .proxies import Proxies
 
 log = logging.getLogger(__name__)
 
@@ -34,47 +36,53 @@ SERVICE = (
 )
 PAGE = "https://www.google.com/travel/flights/search"
 LOCALE_HEADER = "x-goog-ext-259736195-jspb"
-MAX_CELLS = 200  # Departure days x return days per calendar request. 210 is refused.
-PAUSE = 1.0  # Seconds between requests. Bursts get HTTP 429.
-MAX_FAILURES = 2  # Failed requests in a row before a scan stops bothering Google.
+MAX_CELLS = 200  # Departure days x return days per grid. 210 is refused.
+MAX_GRAPH_DAYS = 61  # Departure days per graph.
+MAX_GRAPHS = 15  # Trip lengths up to which the graph is the faster choice.
+GAP = 0.2  # Seconds between the start of two requests. Bursts get HTTP 429.
+MAX_FAILURES = WORKERS  # Requests given up on in a row before a scan leaves Google alone.
 INVALID_ARGUMENT = 3  # gRPC status code. The others seen here (9, 13) come and go.
 TIMESTAMP = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d")
 
-Span = tuple[date, date]
-
 
 class GoogleFlights:
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, proxies: Proxies | None = None) -> None:
         self.config = config
+        self.proxies = proxies
         self.currency = config.travellers.currency
         self.session = requests.Session()
         self.session.headers.update(HEADERS)
         self.session.headers[LOCALE_HEADER] = HEADERS[LOCALE_HEADER].replace("EUR", self.currency)
-        self.last_call = 0.0
+        self.lock = Lock()
+        self.next_start = 0.0
         self.failures = 0
+        self.refused = Event()
 
     def calendar(self, today: date) -> list[Trip]:
+        self.refused.clear()
+        self.failures = 0
         window = self.config.trip
         if window is None:
             return []
-        trips = []
-        blocks = list(_blocks(window, today))
-        for cabin, start, end in product(window.classes, window.origins, window.destinations):
-            for departs, returns in blocks:
-                there = Stretch(start.airport, end.airport, departs[0])
-                back = Stretch(end.airport, start.airport, returns[0])
-                grid = [[str(day) for day in departs], [str(day) for day in returns]]
-                query = [None, self._search((there, back), cabin), *grid]
-                try:
-                    entries = self._call("GetCalendarGrid", query)[0][1] or []
-                    trips += self._trips(entries, window, cabin, start, end)
-                except RequestFailed as error:
-                    # A gap in the calendar means "unknown", never "sold out".
-                    route = f"{start.airport}-{end.airport}"
-                    log.warning(
-                        "No %s prices for %s, leaving %s to %s: %s", cabin, route, *departs, error
-                    )
-        return trips
+        places = product(window.classes, window.origins, window.destinations)
+        jobs = list(product(places, _questions(window, today)))
+
+        def ask(job: tuple[tuple[str, Airport, Airport], Question]) -> list[Trip]:
+            (cabin, start, end), question = job
+            there = Stretch(start.airport, end.airport, question.depart)
+            back = Stretch(end.airport, start.airport, question.back)
+            search = self._search((there, back), cabin, max_hours=0)
+            query = [None, search, *question.dates]
+            try:
+                entries = self._call(question.call, query)[0][1] or []
+                return self._trips(entries, window, cabin, start, end)
+            except RequestFailed as error:
+                # A gap in the calendar means "unknown", never "sold out".
+                route = f"{start.airport}-{end.airport}"
+                log.warning("No %s prices for %s, %s: %s", cabin, route, question.name, error)
+                return []
+
+        return list(chain.from_iterable(in_parallel(ask, jobs)))
 
     def lowest(self, trip: Trip) -> int | None:
         offers, _ = self._options(trip, (), None)
@@ -162,26 +170,43 @@ class GoogleFlights:
 
     def _call(self, name: str, query: list[Any]) -> list[Any]:
         """One request, politely spaced, returning the decoded chunks of the answer."""
-        time.sleep(max(0.0, self.last_call + PAUSE - time.monotonic()))
+        with self.lock:
+            now = time.monotonic()
+            start = max(now, self.next_start)
+            self.next_start = start + GAP
+        if self.refused.wait(start - now):
+            raise Throttled("Google keeps refusing")
+        form = {"f.req": json.dumps([None, json.dumps(query)])}
         try:
-            form = {"f.req": json.dumps([None, json.dumps(query)])}
-            chunks = post(self.session, SERVICE + name, _read, data=form)
+            chunks = post(
+                self.session, SERVICE + name, _read, self.proxies, self.refused, data=form
+            )
         except Transient as error:
-            self.failures += 1
-            if self.failures >= MAX_FAILURES:
-                self.failures = 0
+            with self.lock:
+                self.failures += 1
+                if self.failures >= MAX_FAILURES:
+                    self.refused.set()
+            if self.refused.is_set():
                 raise Throttled(f"Google keeps refusing ({error})") from None
             raise
-        finally:
-            self.last_call = time.monotonic()
-        self.failures = 0
+        with self.lock:
+            self.failures = 0
         return chunks
 
     def _search(
-        self, stretches: tuple[Stretch, ...], cabin: str, chosen: tuple[Leg, ...] = ()
+        self,
+        stretches: tuple[Stretch, ...],
+        cabin: str,
+        chosen: tuple[Leg, ...] = (),
+        max_hours: int | None = None,
     ) -> list[Any]:
-        """The positional array Google expects. Filters go along, so every price respects them."""
+        """The positional array Google expects. Filters go along, so prices respect them.
+
+        Except for the time limit in the calendar: with one, Google leaves out nearly every
+        price. There it is lifted with `max_hours=0`, and applied when flights are picked.
+        """
         filters = self.config.filters
+        hours = filters.max_hours if max_hours is None else max_hours
         people = self.config.travellers
         legs = []
         for index, stretch in enumerate(stretches):
@@ -195,7 +220,7 @@ class GoogleFlights:
                     list(filters.only_airlines),
                     list(filters.avoid_airlines),
                     str(stretch.day),
-                    [filters.max_hours * 60] if filters.max_hours else None,
+                    [hours * 60] if hours else None,
                     [
                         [f.origin, str(f.departs.date()), f.destination, None, f.code, f.number]
                         for f in flights
@@ -230,21 +255,56 @@ class GoogleFlights:
         return trips
 
 
-def _blocks(window: Window, today: date) -> Iterator[tuple[Span, Span]]:
-    """Cover the travel window with the fewest grids of at most MAX_CELLS.
+class Question(NamedTuple):
+    """One calendar request: which call, an example trip, the dates to cover, and a name."""
 
-    A grid of `width` departure days needs `width + spread` return days to hold every trip
+    call: str
+    depart: date
+    back: date
+    dates: list[Any]
+    name: str
+
+
+def _questions(window: Window, today: date) -> list[Question]:
+    """Cover the travel window with calendar requests.
+
+    The graph takes one trip length at a time but answers from prices Google already has, mostly
+    within half a second. The grid covers many lengths at once but can take 30 seconds. So the
+    grid is only for windows with so many lengths that the graph would need a flood of requests.
+    """
+    first = max(window.earliest_departure, today)
+    if window.max_nights - window.min_nights < MAX_GRAPHS:
+        return list(_graphs(window, first))
+    return list(_grids(window, first))
+
+
+def _graphs(window: Window, first: date) -> Iterator[Question]:
+    for nights in range(window.min_nights, window.max_nights + 1):
+        stay = timedelta(days=nights)
+        for start, end in _spans(first, window.latest_return - stay, MAX_GRAPH_DAYS):
+            dates = [[str(start), str(end)], None, [nights, nights]]
+            name = f"{nights} nights, leaving {start} to {end}"
+            yield Question("GetCalendarGraph", start, start + stay, dates, name)
+
+
+def _grids(window: Window, first: date) -> Iterator[Question]:
+    """A grid of `width` departure days needs `width + spread` return days to hold every trip
     length, so `width` is the largest whole number with width * (width + spread) <= MAX_CELLS.
     """
     spread = window.max_nights - window.min_nights
     width = (isqrt(spread * spread + 4 * MAX_CELLS) - spread) // 2
-    first = max(window.earliest_departure, today)
-    while first <= window.last_departure:
-        last = min(first + timedelta(days=width - 1), window.last_departure)
-        earliest_back = first + timedelta(days=window.min_nights)
-        latest_back = min(last + timedelta(days=window.max_nights), window.latest_return)
-        yield (first, last), (earliest_back, latest_back)
-        first = last + timedelta(days=1)
+    for start, end in _spans(first, window.last_departure, width):
+        back = start + timedelta(days=window.min_nights)
+        latest = min(end + timedelta(days=window.max_nights), window.latest_return)
+        dates = [[str(start), str(end)], [str(back), str(latest)]]
+        yield Question("GetCalendarGrid", start, back, dates, f"leaving {start} to {end}")
+
+
+def _spans(first: date, last: date, days: int) -> Iterator[tuple[date, date]]:
+    while first <= last:
+        end = min(first + timedelta(days=days - 1), last)
+        yield first, end
+        first = end + timedelta(days=1)
 
 
 def _read(response: requests.Response) -> list[Any]:
