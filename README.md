@@ -4,7 +4,7 @@ In 2022 I wanted to go to Korea for as little money as possible. Refreshing Goog
 all day was not the plan, so I wrote a bot that did it for me and pinged me on Discord when a
 ticket got cheap enough.
 
-**It worked. I flew Amsterdam to Seoul and back on a €308 fare.**
+**It worked. I flew Amsterdam to Seoul and back on a €545 fare.**
 
 ![My ticket: Amsterdam to Seoul via Doha with Qatar Airways, back direct with KLM, ticket fare EUR 545.00](assets/ticket.png)
 
