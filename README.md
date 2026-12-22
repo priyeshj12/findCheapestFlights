@@ -6,7 +6,7 @@ ticket got cheap enough.
 
 **It worked. I flew Amsterdam to Seoul and back on a €308 fare.**
 
-![My ticket: Amsterdam to Seoul via Doha with Qatar Airways, back direct with KLM, ticket fare EUR 308.00](assets/ticket.png)
+![My ticket: Amsterdam to Seoul via Doha with Qatar Airways, back direct with KLM, ticket fare EUR 545.00](assets/ticket.png)
 
 <sub>Dates and personal details are blurred. With the taxes and fees on the receipt it adds up to €545.30.</sub>
 
