@@ -1,0 +1,10 @@
+config.toml
+prices.db*
+.env
+
+__pycache__/
+*.egg-info/
+build/
+.venv/
+.mypy_cache/
+.ruff_cache/

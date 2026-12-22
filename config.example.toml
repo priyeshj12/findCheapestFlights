@@ -1,0 +1,21 @@
+# 1. Copy this file to config.toml and edit it.
+# 2. pip install .
+# 3. export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
+# 4. python -m flights            (--dry-run prints without Discord, --once scans a single time)
+
+origin = "AMS"
+destination = "ICN"
+
+# The whole trip has to fit between these two dates.
+earliest_departure = 2027-04-17
+latest_return = 2027-05-27
+min_nights = 1
+max_nights = 7
+
+# Alert on return tickets under this price, in euros.
+alert_below = 700
+
+# A trip you already heard about has to get this much cheaper before you hear about it again.
+min_drop = 10
+
+check_every_minutes = 60

@@ -1,0 +1,27 @@
+[project]
+name = "find-cheapest-flights"
+version = "2.0.0"
+description = "Finds the cheapest return flights and posts them to Discord"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["requests>=2.28"]
+
+[dependency-groups]
+dev = ["mypy", "ruff", "types-requests"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["flights"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "SIM", "UP"]
+ignore = ["RUF001"] # The minus sign in Discord messages is on purpose.
+
+[tool.mypy]
+strict = true
