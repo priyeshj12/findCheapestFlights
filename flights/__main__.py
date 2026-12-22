@@ -1,6 +1,8 @@
 import argparse
 import logging
 import os
+import random
+import re
 import sys
 import time
 from datetime import date
@@ -11,40 +13,14 @@ import requests
 from . import __doc__ as flights_doc
 from . import discord
 from .config import Config, ConfigError, check_webhook, load_config
-from .deals import pick_alerts
+from .evaluate import Deal
 from .google import GoogleFlights
-from .http import RequestFailed
-from .store import Store
+from .http import RequestFailed, Throttled
+from .render import details, title, verdict
+from .scan import Notify, Scanner
+from .store import Stats, Store
 
 log = logging.getLogger("flights")
-
-
-def scan(
-    config: Config,
-    google: GoogleFlights,
-    store: Store,
-    session: requests.Session,
-    webhook: str | None,
-) -> None:
-    """Search, notify, and only then remember.
-
-    If Discord is down nothing is saved, so the next scan sees the same news and tries again.
-    """
-    trips = google.search(config, date.today())
-    last_seen = store.last_seen()
-    alerts = pick_alerts(trips, last_seen, store.alerted(), config.alert_below, config.min_drop)
-    cheapest = min((trip.price for trip in trips), default=None)
-    log.info("%d trips, cheapest €%s, %d worth an alert", len(trips), cheapest, len(alerts))
-    for alert in alerts:
-        trip = alert.trip
-        was = f" (was €{alert.previous})" if alert.previous is not None else ""
-        log.info("€%d%s  %s to %s, %d nights", trip.price, was, *trip.dates, trip.nights)
-
-    if webhook is None:
-        return
-    if alerts:
-        discord.send(session, webhook, config.origin, config.destination, alerts)
-    store.save(trips, last_seen, alerts, forget_from=config.alert_below + config.min_drop)
 
 
 def main() -> int:
@@ -52,7 +28,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=Path("config.toml"))
     parser.add_argument("--once", action="store_true", help="scan once and exit, for cron")
     parser.add_argument(
-        "--dry-run", action="store_true", help="only print, without sending or recording anything"
+        "--dry-run", action="store_true", help="scan once, print, send and record nothing"
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s")
@@ -64,21 +40,40 @@ def main() -> int:
         log.error("%s", error)
         return 2
 
-    google = GoogleFlights()
-    session = requests.Session()
-    store = Store(args.config.with_name("prices.db"), f"{config.origin}-{config.destination}")
+    people = config.travellers
+    scope = f"{people.currency}, {people.adults} adults, {people.children} children"
+    store = Store(None if args.dry_run else args.config.with_name("prices.db"), scope)
+    scanner = Scanner(config, GoogleFlights(config), store, _notifier(config, webhook))
+    once = args.once or args.dry_run
     while date.today() <= config.last_departure:
+        failed = False
         try:
-            scan(config, google, store, session, webhook)
-        except RequestFailed as error:
-            log.error("Scan failed: %s", error)
-            if args.once:
-                return 1
-        if args.once:
-            return 0
-        time.sleep(config.check_every_minutes * 60)
+            scanner.run(date.today())
+        except (RequestFailed, Throttled) as error:
+            log.error("Scan stopped: %s", error)
+            failed = True
+        if once:
+            return int(failed)
+        # A little randomness, so that restarts do not line up with other clients.
+        time.sleep(config.alerts.check_every_minutes * 60 * random.uniform(0.9, 1.1))
     log.info("The travel window is over, nothing left to watch")
     return 0
+
+
+def _notifier(config: Config, webhook: str | None) -> Notify:
+    session = requests.Session()
+
+    def notify(deal: Deal, stats: Stats | None) -> None:
+        if webhook:
+            discord.send(session, webhook, deal, config, stats)
+            log.info("Sent: %s, %d/100", title(deal, config), deal.score.total)
+            return
+        lines = [title(deal, config), verdict(deal, config)]
+        for name, text in details(deal, config, stats):
+            lines += [f"[{name}]", *(f"  {line}" for line in text.splitlines())]
+        print("\n" + re.sub(r"\*\*", "", "\n".join([*lines, deal.link])))
+
+    return notify
 
 
 if __name__ == "__main__":

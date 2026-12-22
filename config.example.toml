@@ -1,21 +1,76 @@
 # 1. Copy this file to config.toml and edit it.
 # 2. pip install .
 # 3. export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-# 4. python -m flights            (--dry-run prints without Discord, --once scans a single time)
+# 4. python -m flights --dry-run     scans once and prints, without Discord
+#    python -m flights               keeps watching; --once scans once, for cron
+#
+# Only [trip] and the prices under [alerts] are needed. Everything else has the default shown here.
 
-origin = "AMS"
-destination = "ICN"
+[trip]
+# Add airports to compare. ground_cost is what getting there and back costs per person, on top of
+# what you would spend for the first one. It counts in every comparison.
+#   origins = ["AMS", { airport = "DUS", ground_cost = 45, ground_minutes = 150 }]
+origins = ["AMS"]
+destinations = ["ICN"]
 
 # The whole trip has to fit between these two dates.
 earliest_departure = 2027-04-17
 latest_return = 2027-05-27
-min_nights = 1
-max_nights = 7
+min_nights = 7
+max_nights = 14
+departure_days = []             # For example ["fri", "sat"]. Empty means any day.
+return_days = []
 
-# Alert on return tickets under this price, in euros.
-alert_below = 700
+# economy, premium, business, first. Every class adds a few requests per scan.
+classes = ["economy", "premium", "business"]
 
-# A trip you already heard about has to get this much cheaper before you hear about it again.
-min_drop = 10
+[travellers]
+adults = 1
+children = 0
+carry_on = true                 # You want to bring a cabin bag.
+checked_bags = 1                # Per person.
+checked_bag_fee = 0             # Your estimate per bag for the whole trip, 0 if you do not know.
+currency = "EUR"
 
+[filters]
+max_stops = 2                   # Per direction: 0, 1 or 2.
+max_hours = 30                  # Per direction, 0 for no limit.
+min_layover_minutes = 60
+only_airlines = []              # For example ["KL", "QR"].
+avoid_airlines = []
+
+[alerts]
+# Only hear about trips under these prices: all travellers together, airport travel included.
+below = { economy = 700, premium = 1300, business = 2400 }
+
+# A higher class also counts when it costs at most this much more than a lower class on the same
+# dates. 0 turns it off.
+upgrade_within_percent = 40
+
+min_score = 50                  # Out of 100. Below this you will not hear about it.
+min_drop = 10                   # How much cheaper a known trip must get to be news again.
+max_per_class = 3               # Trips looked at in detail per class, every scan.
+
+# value, price, total_cost, duration, direct, quality, baggage, class, discount or upgrade.
+# Decides which flights are picked on a date, and what is sent first.
+rank_by = "value"
 check_every_minutes = 60
+
+# What makes a flight good. Only the proportions matter.
+[weights]
+price = 40
+duration = 20
+stops = 10
+layovers = 10
+times = 5                       # Leaving and arriving between 7:00 and 23:00.
+baggage = 15
+
+# Trips with more than one destination. Add as many as you like.
+# [[multi_city]]
+# cabin = "economy"
+# below = 1500
+# legs = [
+#     { origin = "AMS", destination = "ICN", day = 2027-04-26 },
+#     { origin = "ICN", destination = "NRT", day = 2027-05-01 },
+#     { origin = "NRT", destination = "AMS", day = 2027-05-08 },
+# ]

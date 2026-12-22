@@ -29,6 +29,13 @@ class Transient(RequestFailed):
         self.retry_after = retry_after
 
 
+class Throttled(Exception):
+    """The service keeps refusing, so the whole scan should stop until the next round.
+
+    Not a RequestFailed on purpose: those are handled one by one, and the scan goes on.
+    """
+
+
 def post(
     session: requests.Session, url: str, read: Callable[[requests.Response], T], **kwargs: Any
 ) -> T:
