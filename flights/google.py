@@ -271,6 +271,7 @@ def _questions(window: Window, today: date) -> list[Question]:
     The graph takes one trip length at a time but answers from prices Google already has, mostly
     within half a second. The grid covers many lengths at once but can take 30 seconds. So the
     grid is only for windows with so many lengths that the graph would need a flood of requests.
+    Both skip the requests that cannot hold a trip on the wanted departure and return days.
     """
     first = max(window.earliest_departure, today)
     if window.max_nights - window.min_nights < MAX_GRAPHS:
@@ -282,6 +283,8 @@ def _graphs(window: Window, first: date) -> Iterator[Question]:
     for nights in range(window.min_nights, window.max_nights + 1):
         stay = timedelta(days=nights)
         for start, end in _spans(first, window.latest_return - stay, MAX_GRAPH_DAYS):
+            if not _possible(window, start, end, [nights]):
+                continue
             dates = [[str(start), str(end)], None, [nights, nights]]
             name = f"{nights} nights, leaving {start} to {end}"
             yield Question("GetCalendarGraph", start, start + stay, dates, name)
@@ -293,11 +296,21 @@ def _grids(window: Window, first: date) -> Iterator[Question]:
     """
     spread = window.max_nights - window.min_nights
     width = (isqrt(spread * spread + 4 * MAX_CELLS) - spread) // 2
+    lengths = range(window.min_nights, window.max_nights + 1)
     for start, end in _spans(first, window.last_departure, width):
+        if not _possible(window, start, end, lengths):
+            continue
         back = start + timedelta(days=window.min_nights)
         latest = min(end + timedelta(days=window.max_nights), window.latest_return)
         dates = [[str(start), str(end)], [str(back), str(latest)]]
         yield Question("GetCalendarGrid", start, back, dates, f"leaving {start} to {end}")
+
+
+def _possible(window: Window, start: date, end: date, lengths: Iterable[int]) -> bool:
+    departures = [start + timedelta(days=days) for days in range((end - start).days + 1)]
+    return any(
+        window.allows(day, day + timedelta(days=nights)) for nights in lengths for day in departures
+    )
 
 
 def _spans(first: date, last: date, days: int) -> Iterator[tuple[date, date]]:
