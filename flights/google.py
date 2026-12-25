@@ -392,9 +392,9 @@ def _insight(chunk: Any) -> tuple[PriceRange, tuple[tuple[date, int], ...]] | No
     if low >= high:
         return None
     history = tuple(
-        (datetime.fromtimestamp(stamp / 1000).date(), price)
-        for stamp, price in _at(data, 10, 0) or []
-        if price
+        (datetime.fromtimestamp(day[0] / 1000).date(), price)
+        for day in _at(data, 10, 0) or []
+        if (price := _at(day, 1))
     )
     return PriceRange(low, usual, high, "Google"), history
 
