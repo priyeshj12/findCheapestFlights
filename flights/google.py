@@ -144,12 +144,11 @@ class GoogleFlights:
     def _confirm(self, trip: Trip, offer: Offer, token: str | None) -> Offer | None:
         """Ask who sells these flights. The price can turn out higher than the list promised."""
         search = self._search(trip.stretches, trip.cabin, offer.legs)
-        sellers = [
-            seller
-            for chunk in self._call("GetBookingResults", [[None, token], search, None, 0])
-            for entry in _at(chunk, 1, 0) or []
-            if (seller := _seller(entry))
-        ]
+        chunks = self._call("GetBookingResults", [[None, token], search, None, 0])
+        entries = [entry for chunk in chunks for entry in _at(chunk, 1, 0) or []]
+        sellers = [seller for entry in entries if (seller := _seller(entry))]
+        if entries and not sellers:
+            raise RequestFailed("Google's seller format has changed")
         if not sellers:
             return None
         cheapest = min(sellers, key=lambda seller: seller[1])
