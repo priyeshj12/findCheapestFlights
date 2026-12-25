@@ -74,7 +74,7 @@ class GoogleFlights:
             search = self._search((there, back), cabin, max_hours=0)
             query = [None, search, *question.dates]
             try:
-                entries = self._call(question.call, query)[0][1] or []
+                entries = _at(self._call(question.call, query), 0, 1) or []
                 return self._trips(entries, window, cabin, start, end)
             except RequestFailed as error:
                 # A gap in the calendar means "unknown", never "sold out".
