@@ -5,6 +5,7 @@ import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields
 from datetime import date, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, TypeVar, get_args, get_origin
 
@@ -67,7 +68,12 @@ class MultiCity:
 
     @property
     def route(self) -> str:
-        return "-".join([*(leg.origin for leg in self.legs), self.legs[-1].destination])
+        """AMS-ICN-NRT-AMS, or AMS-ICN/NRT-AMS when you get from ICN to NRT on your own."""
+        cities = [self.legs[0].origin]
+        for before, after in pairwise(self.legs):
+            gap = before.destination != after.origin
+            cities.append(f"{before.destination}/{after.origin}" if gap else after.origin)
+        return "-".join([*cities, self.legs[-1].destination])
 
 
 @dataclass(frozen=True, slots=True)

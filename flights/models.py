@@ -43,7 +43,9 @@ class Trip:
 
     @property
     def key(self) -> tuple[str, str, date, date]:
-        return self.route, self.cabin, self.depart, self.back
+        """What prices.db knows the trip by. Any days in between are written after the route."""
+        between = "".join(f" {stretch.day}" for stretch in self.stretches[1:-1])
+        return self.route + between, self.cabin, self.depart, self.back
 
 
 @dataclass(frozen=True, slots=True)
