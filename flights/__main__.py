@@ -84,4 +84,7 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        sys.exit(130)
+        # sys.exit would first wait for the workers: up to 45 seconds for an answer from Google, or
+        # minutes when they are retrying. Whatever is finished is already in the database.
+        sys.stdout.flush()
+        os._exit(130)
