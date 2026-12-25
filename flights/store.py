@@ -1,6 +1,7 @@
 """Prices, itineraries and sent alerts in SQLite, so a restart does not repeat itself."""
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -41,6 +42,11 @@ MIN_OWN_SCANS = 20
 Key = tuple[str, str, date, date]
 
 
+def old_route(route: str) -> str:
+    """How rows from version 2.2.0 and before name it: without days, or the city before a gap."""
+    return re.sub(r" .*|\w+/", "", route)
+
+
 @dataclass(frozen=True, slots=True)
 class Stats:
     lowest: int
@@ -74,16 +80,16 @@ class Store:
         """The lowest price of each day on which this route was scanned."""
         rows = self.db.execute(
             "SELECT date(seen_at), min(price) FROM scans "
-            "WHERE scope = ? AND route = ? AND cabin = ? GROUP BY 1 ORDER BY 1",
-            (self.scope, route, cabin),
+            "WHERE scope = ? AND route IN (?, ?) AND cabin = ? GROUP BY 1 ORDER BY 1",
+            (self.scope, route, old_route(route), cabin),
         )
         return [(date.fromisoformat(day), price) for day, price in rows]
 
     def stats(self, route: str, cabin: str) -> Stats | None:
         rows = self.db.execute(
             "SELECT price, seen_at FROM scans "
-            "WHERE scope = ? AND route = ? AND cabin = ? ORDER BY seen_at",
-            (self.scope, route, cabin),
+            "WHERE scope = ? AND route IN (?, ?) AND cabin = ? ORDER BY seen_at",
+            (self.scope, route, old_route(route), cabin),
         ).fetchall()
         if not rows:
             return None
@@ -113,7 +119,7 @@ class Store:
             group = trip.route, trip.cabin
             cheapest[group] = min(trip.price, cheapest.get(group, trip.price))
             if last_seen.get(trip.key) != trip.price:
-                changed.append((*self._key(trip), trip.price, now))
+                changed.append((*self._row(trip.key), trip.price, now))
         with self.db:
             self.db.executemany(
                 "INSERT INTO prices (scope, route, cabin, depart, back, price, seen_at) "
@@ -130,7 +136,7 @@ class Store:
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO handled VALUES (?, ?, ?, ?, ?, ?)",
-                (*self._key(trip), trip.price),
+                (*self._row(trip.key), trip.price),
             )
             if deal is None:
                 return
@@ -138,7 +144,7 @@ class Store:
             self.db.execute(
                 "INSERT INTO offers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    *self._key(trip),
+                    *self._row(trip.key),
                     json.dumps([f"{flight.code}{flight.number}" for flight in offer.flights]),
                     json.dumps(sorted({flight.airline for flight in offer.flights})),
                     offer.stops,
@@ -151,23 +157,18 @@ class Store:
                 ),
             )
 
-    def forget(self, trips: Iterable[Trip]) -> None:
+    def forget(self, keys: Iterable[Key]) -> None:
         """Trips that became too expensive count as news again if they ever come back down."""
         with self.db:
             self.db.executemany(
                 "DELETE FROM handled WHERE scope = ? AND route = ? AND cabin = ? "
                 "AND depart = ? AND back = ?",
-                [self._key(trip) for trip in trips],
+                map(self._row, keys),
             )
 
-    def _key(self, trip: Trip) -> tuple[str, str, str, str, str]:
-        return (
-            self.scope,
-            trip.route,
-            trip.cabin,
-            trip.depart.isoformat(),
-            trip.back.isoformat(),
-        )
+    def _row(self, key: Key) -> tuple[str, str, str, str, str]:
+        route, cabin, depart, back = key
+        return self.scope, route, cabin, depart.isoformat(), back.isoformat()
 
     def _prices(self, query: str) -> dict[Key, int]:
         return {
