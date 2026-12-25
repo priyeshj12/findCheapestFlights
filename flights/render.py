@@ -184,7 +184,8 @@ def _classes(deal: Deal, config: Config) -> str:
 def _nearby(deal: Deal, config: Config) -> str:
     assert deal.nearby
     saving = money(deal.trip.cost - deal.nearby.cost, config.travellers.currency)
-    return f"{deal.nearby.depart:%a %d %b} to {deal.nearby.back:%a %d %b} saves {saving}"
+    days = " to ".join(f"{stretch.day:%a %d %b}" for stretch in deal.nearby.stretches)
+    return f"{days} saves {saving}"
 
 
 def _punctuality(deal: Deal) -> str:

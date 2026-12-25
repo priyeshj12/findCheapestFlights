@@ -224,12 +224,12 @@ def other_classes(trip: Trip, trips: Sequence[Trip]) -> tuple[Upgrade, ...]:
 
 
 def nearby_saving(trip: Trip, trips: Sequence[Trip], min_drop: int) -> Trip | None:
-    """The cheapest trip that leaves and returns within a few days of this one."""
+    """The cheapest trip on the same route that leaves and returns within a few days."""
     days = timedelta(days=NEARBY_DAYS)
     close = [
         other
         for other in trips
-        if other.cabin == trip.cabin
+        if (other.route, other.cabin) == (trip.route, trip.cabin)
         and abs(other.depart - trip.depart) <= days
         and abs(other.back - trip.back) <= days
         and trip.cost - other.cost >= min_drop
